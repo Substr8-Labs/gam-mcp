@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """
-GAM MCP Server v1
+GAM MCP Server v1.1
 
 A Model Context Protocol server that exposes GAM memory operations as tools.
 Designed to be used with OpenClaw, Claude, and other MCP-compatible agents.
 
-Tools (v1):
+Tools (v1.1 - complete):
 - memory_store: Store a memory with auto-salience scoring
 - memory_search: Hybrid search with attention ranking
+- memory_context: Assemble context pack for a task
+- memory_pin: Promote memory to permanently important
+- memory_get_related: Find semantically related memories
 
 Protocol: JSON-RPC 2.0 over stdio
 """
@@ -32,7 +35,7 @@ GAM_API_URL = os.getenv("GAM_API_URL", "https://gam-service-production.up.railwa
 GAM_API_KEY = os.getenv("GAM_API_KEY", "")
 LOG_LEVEL = os.getenv("GAM_MCP_LOG_LEVEL", "INFO")
 SERVICE_NAME = "gam-mcp"
-SERVICE_VERSION = "1.0.0"
+SERVICE_VERSION = "1.1.0"
 
 # ============================================================
 # Structured Logging
@@ -205,9 +208,144 @@ class GAMClient:
                       error=str(e),
                       duration_ms=duration_ms)
             return {"error": str(e), "results": []}
+    
+    def build_context(self, task: str, max_tokens: int = 2000,
+                      include_decisions: bool = True,
+                      include_milestones: bool = True,
+                      correlation_id: str = None) -> Dict:
+        """Build a context pack for a task."""
+        start_time = time.time()
+        correlation_id = correlation_id or generate_correlation_id()
+        
+        payload = {
+            "task": task,
+            "max_tokens": max_tokens,
+            "include_decisions": include_decisions,
+            "include_milestones": include_milestones
+        }
+        
+        log.info("gam.api.context.started",
+                 correlation_id=correlation_id,
+                 task_length=len(task),
+                 max_tokens=max_tokens)
+        
+        try:
+            response = self.session.post(
+                f"{self.base_url}/context",
+                json=payload,
+                timeout=30
+            )
+            duration_ms = int((time.time() - start_time) * 1000)
+            
+            if response.status_code == 200:
+                result = response.json()
+                log.info("gam.api.context.succeeded",
+                         correlation_id=correlation_id,
+                         memory_count=len(result.get("memory_ids", [])),
+                         token_count=result.get("token_count"),
+                         duration_ms=duration_ms)
+                return result
+            else:
+                log.error("gam.api.context.failed",
+                          correlation_id=correlation_id,
+                          status_code=response.status_code,
+                          error=response.text[:500],
+                          duration_ms=duration_ms)
+                return {"error": f"API error: {response.status_code}"}
+        
+        except Exception as e:
+            duration_ms = int((time.time() - start_time) * 1000)
+            log.error("gam.api.context.exception",
+                      correlation_id=correlation_id,
+                      error=str(e),
+                      duration_ms=duration_ms)
+            return {"error": str(e)}
+    
+    def pin(self, memory_id: int, correlation_id: str = None) -> Dict:
+        """Pin a memory (set salience to 1.0)."""
+        start_time = time.time()
+        correlation_id = correlation_id or generate_correlation_id()
+        
+        log.info("gam.api.pin.started",
+                 correlation_id=correlation_id,
+                 memory_id=memory_id)
+        
+        try:
+            response = self.session.post(
+                f"{self.base_url}/memory/{memory_id}/pin",
+                timeout=30
+            )
+            duration_ms = int((time.time() - start_time) * 1000)
+            
+            if response.status_code == 200:
+                result = response.json()
+                log.info("gam.api.pin.succeeded",
+                         correlation_id=correlation_id,
+                         memory_id=memory_id,
+                         previous_salience=result.get("previous_salience"),
+                         duration_ms=duration_ms)
+                return result
+            else:
+                log.error("gam.api.pin.failed",
+                          correlation_id=correlation_id,
+                          status_code=response.status_code,
+                          error=response.text[:500],
+                          duration_ms=duration_ms)
+                return {"error": f"API error: {response.status_code}"}
+        
+        except Exception as e:
+            duration_ms = int((time.time() - start_time) * 1000)
+            log.error("gam.api.pin.exception",
+                      correlation_id=correlation_id,
+                      error=str(e),
+                      duration_ms=duration_ms)
+            return {"error": str(e)}
+    
+    def get_related(self, memory_id: int, limit: int = 5,
+                    correlation_id: str = None) -> Dict:
+        """Get memories related to a given memory."""
+        start_time = time.time()
+        correlation_id = correlation_id or generate_correlation_id()
+        
+        log.info("gam.api.related.started",
+                 correlation_id=correlation_id,
+                 memory_id=memory_id,
+                 limit=limit)
+        
+        try:
+            response = self.session.get(
+                f"{self.base_url}/memory/{memory_id}/related",
+                params={"limit": limit},
+                timeout=30
+            )
+            duration_ms = int((time.time() - start_time) * 1000)
+            
+            if response.status_code == 200:
+                result = response.json()
+                log.info("gam.api.related.succeeded",
+                         correlation_id=correlation_id,
+                         memory_id=memory_id,
+                         related_count=len(result.get("related", [])),
+                         duration_ms=duration_ms)
+                return result
+            else:
+                log.error("gam.api.related.failed",
+                          correlation_id=correlation_id,
+                          status_code=response.status_code,
+                          error=response.text[:500],
+                          duration_ms=duration_ms)
+                return {"error": f"API error: {response.status_code}"}
+        
+        except Exception as e:
+            duration_ms = int((time.time() - start_time) * 1000)
+            log.error("gam.api.related.exception",
+                      correlation_id=correlation_id,
+                      error=str(e),
+                      duration_ms=duration_ms)
+            return {"error": str(e)}
 
 # ============================================================
-# MCP Tool Definitions
+# MCP Tool Definitions (All 5)
 # ============================================================
 
 TOOLS = [
@@ -273,6 +411,68 @@ TOOLS = [
                 }
             },
             "required": ["query"]
+        }
+    },
+    {
+        "name": "memory_context",
+        "description": "Assemble a context pack for a task from relevant memories. Returns formatted context ready for prompt injection, prioritizing decisions and milestones.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task": {
+                    "type": "string",
+                    "description": "Description of the current task"
+                },
+                "max_tokens": {
+                    "type": "integer",
+                    "default": 2000,
+                    "description": "Maximum tokens for context pack"
+                },
+                "include_decisions": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Include relevant decisions"
+                },
+                "include_milestones": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Include relevant milestones"
+                }
+            },
+            "required": ["task"]
+        }
+    },
+    {
+        "name": "memory_pin",
+        "description": "Pin a memory as permanently important. This sets the salience score to 1.0 and marks it as operator-validated.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "memory_id": {
+                    "type": "integer",
+                    "description": "ID of the memory to pin"
+                }
+            },
+            "required": ["memory_id"]
+        }
+    },
+    {
+        "name": "memory_get_related",
+        "description": "Find memories related to a given memory using semantic similarity.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "memory_id": {
+                    "type": "integer",
+                    "description": "ID of the memory to find relations for"
+                },
+                "limit": {
+                    "type": "integer",
+                    "default": 5,
+                    "description": "Maximum related memories to return"
+                }
+            },
+            "required": ["memory_id"]
         }
     }
 ]
@@ -376,6 +576,12 @@ class MCPServer:
             return self._tool_memory_store(arguments, correlation_id)
         elif tool_name == "memory_search":
             return self._tool_memory_search(arguments, correlation_id)
+        elif tool_name == "memory_context":
+            return self._tool_memory_context(arguments, correlation_id)
+        elif tool_name == "memory_pin":
+            return self._tool_memory_pin(arguments, correlation_id)
+        elif tool_name == "memory_get_related":
+            return self._tool_memory_get_related(arguments, correlation_id)
         else:
             return {
                 "content": [{
@@ -446,7 +652,6 @@ class MCPServer:
                 "isError": True
             }
         
-        # Format results for agent consumption
         results = result.get("results", [])
         if not results:
             return {
@@ -478,11 +683,126 @@ class MCPServer:
             }]
         }
     
+    def _tool_memory_context(self, args: Dict, correlation_id: str) -> Dict:
+        """Execute memory_context tool."""
+        task = args.get("task", "")
+        max_tokens = args.get("max_tokens", 2000)
+        include_decisions = args.get("include_decisions", True)
+        include_milestones = args.get("include_milestones", True)
+        
+        result = self.client.build_context(
+            task=task,
+            max_tokens=max_tokens,
+            include_decisions=include_decisions,
+            include_milestones=include_milestones,
+            correlation_id=correlation_id
+        )
+        
+        if "error" in result:
+            return {
+                "content": [{
+                    "type": "text",
+                    "text": f"Failed to build context: {result['error']}"
+                }],
+                "isError": True
+            }
+        
+        return {
+            "content": [{
+                "type": "text",
+                "text": json.dumps({
+                    "task": task,
+                    "context": result.get("context"),
+                    "memory_ids": result.get("memory_ids"),
+                    "token_count": result.get("token_count")
+                }, indent=2)
+            }]
+        }
+    
+    def _tool_memory_pin(self, args: Dict, correlation_id: str) -> Dict:
+        """Execute memory_pin tool."""
+        memory_id = args.get("memory_id")
+        
+        if not memory_id:
+            return {
+                "content": [{
+                    "type": "text",
+                    "text": "memory_id is required"
+                }],
+                "isError": True
+            }
+        
+        result = self.client.pin(
+            memory_id=memory_id,
+            correlation_id=correlation_id
+        )
+        
+        if "error" in result:
+            return {
+                "content": [{
+                    "type": "text",
+                    "text": f"Failed to pin memory: {result['error']}"
+                }],
+                "isError": True
+            }
+        
+        return {
+            "content": [{
+                "type": "text",
+                "text": json.dumps({
+                    "memory_id": result.get("memory_id"),
+                    "status": result.get("status"),
+                    "previous_salience": result.get("previous_salience"),
+                    "new_salience": result.get("new_salience")
+                }, indent=2)
+            }]
+        }
+    
+    def _tool_memory_get_related(self, args: Dict, correlation_id: str) -> Dict:
+        """Execute memory_get_related tool."""
+        memory_id = args.get("memory_id")
+        limit = args.get("limit", 5)
+        
+        if not memory_id:
+            return {
+                "content": [{
+                    "type": "text",
+                    "text": "memory_id is required"
+                }],
+                "isError": True
+            }
+        
+        result = self.client.get_related(
+            memory_id=memory_id,
+            limit=limit,
+            correlation_id=correlation_id
+        )
+        
+        if "error" in result:
+            return {
+                "content": [{
+                    "type": "text",
+                    "text": f"Failed to get related memories: {result['error']}"
+                }],
+                "isError": True
+            }
+        
+        return {
+            "content": [{
+                "type": "text",
+                "text": json.dumps({
+                    "source_memory": result.get("source_memory"),
+                    "related": result.get("related")
+                }, indent=2)
+            }]
+        }
+    
     def run(self):
         """Run the MCP server (stdio mode)."""
         log.info("mcp.server.started",
                  gam_url=GAM_API_URL,
-                 has_api_key=bool(GAM_API_KEY))
+                 has_api_key=bool(GAM_API_KEY),
+                 tool_count=len(TOOLS))
         
         while True:
             try:
@@ -537,7 +857,7 @@ def run_http_mode(port: int = 8092):
             pass  # Suppress HTTP logs
     
     httpd = HTTPServer(('0.0.0.0', port), Handler)
-    log.info("mcp.http.started", port=port)
+    log.info("mcp.http.started", port=port, tool_count=len(TOOLS))
     httpd.serve_forever()
 
 # ============================================================
